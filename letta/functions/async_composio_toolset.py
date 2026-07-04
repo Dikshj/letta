@@ -1,4 +1,5 @@
 import json
+from asyncio import TimeoutError as AsyncioTimeoutError
 from typing import Any
 
 import aiohttp
@@ -11,6 +12,8 @@ from composio.exceptions import (
     EnumStringNotFound,
 )
 
+DEFAULT_COMPOSIO_ACTION_TIMEOUT_SECONDS = 60.0
+
 
 class AsyncComposioToolSet(BaseComposioToolSet, runtime="letta", description_char_limit=1024):
     """
@@ -20,7 +23,13 @@ class AsyncComposioToolSet(BaseComposioToolSet, runtime="letta", description_cha
     https://docs.composio.dev/api-reference/api-reference/v3/tools/post-api-v-3-tools-execute-action
     """
 
-    def __init__(self, api_key: str, entity_id: str, lock: bool = True):
+    def __init__(
+        self,
+        api_key: str,
+        entity_id: str,
+        lock: bool = True,
+        request_timeout_seconds: float = DEFAULT_COMPOSIO_ACTION_TIMEOUT_SECONDS,
+    ):
         """
         Initialize the AsyncComposioToolSet client
 
@@ -28,8 +37,10 @@ class AsyncComposioToolSet(BaseComposioToolSet, runtime="letta", description_cha
             api_key (str): Your Composio API key
             entity_id (str): Your Composio entity ID
             lock (bool): Whether to use locking (default: True)
+            request_timeout_seconds (float): Timeout for Composio action requests
         """
         super().__init__(api_key=api_key, entity_id=entity_id, lock=lock)
+        self.request_timeout_seconds = request_timeout_seconds
 
         self.headers = {
             "Content-Type": "application/json",
@@ -58,6 +69,7 @@ class AsyncComposioToolSet(BaseComposioToolSet, runtime="letta", description_cha
             EnumMetadataNotFound: if enum metadata is not found
             EnumStringNotFound: if enum string is not found
             aiohttp.ClientError: if a network-related error occurs
+            asyncio.TimeoutError: if the request times out
             ValueError: if an error with the parameters or response occurs
         """
         API_VERSION = "v3"
@@ -69,9 +81,9 @@ class AsyncComposioToolSet(BaseComposioToolSet, runtime="letta", description_cha
         }
 
         try:
-            async with aiohttp.ClientSession() as session:
+            timeout = aiohttp.ClientTimeout(total=self.request_timeout_seconds)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(endpoint, headers=self.headers, json=json_payload) as response:
-                    print(response, response.status, response.reason, response.content)
                     if response.status == 200:
                         return await response.json()
                     else:
@@ -98,12 +110,14 @@ class AsyncComposioToolSet(BaseComposioToolSet, runtime="letta", description_cha
 
                         # If no specific error was identified, raise a general error
                         raise ValueError(f"API request failed with status {response.status}: {error_message}")
+        except AsyncioTimeoutError as e:
+            raise ComposioSDKError(f"Timed out after {self.request_timeout_seconds} seconds when calling Composio API") from e
         except aiohttp.ClientError as e:
             # Wrap network errors in ComposioSDKError
-            raise ComposioSDKError(f"Network error when calling Composio API: {str(e)}")
+            raise ComposioSDKError(f"Network error when calling Composio API: {str(e)}") from e
         except ValueError:
             # Re-raise ValueError (which could be our custom error message or a JSON parsing error)
             raise
         except Exception as e:
             # Catch any other exceptions and wrap them in ComposioSDKError
-            raise ComposioSDKError(f"Unexpected error when calling Composio API: {str(e)}")
+            raise ComposioSDKError(f"Unexpected error when calling Composio API: {str(e)}") from e
